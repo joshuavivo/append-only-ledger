@@ -13,36 +13,6 @@ and what was done about it.
 
 I built this to show how I think money records should be kept, in one small file of Python and SQLite.
 
-## Why payment records specifically
-
-Money records get read later by people who weren't there: a customer disputing a
-charge, a card network asking for evidence, an accountant closing the month, an
-auditor. Each of them asks the same question, "what happened, and when", and an
-edited row can't answer it. If a balance was wrong and someone fixed it in place,
-the history now says it was never wrong, and the fix is invisible. With reversals,
-the original charge, the mistake, the correction and the reason all stay on
-record, so a dispute is answered from the ledger instead of from someone's memory.
-It also makes a bug in the code that writes money show up as rows you can count,
-not as a balance that quietly drifted.
-
-For the same rule inside a webhook handler (signature check, exactly-once, a ledger
-row in the same Postgres transaction, dead letter), see the
-[payment-path example](https://github.com/joshuavivo/exactly-once-webhooks/tree/main/examples/payment-path)
-in exactly-once-webhooks.
-
-## What it guarantees
-
-| Rule | Where it is enforced |
-|---|---|
-| Rows cannot be updated, deleted or overwritten with `INSERT OR REPLACE` | Database triggers, so it holds for any code that touches the table |
-| A reversal must mirror its original: same account, opposite amount | Database trigger |
-| An entry can be reversed once, and a reversal cannot be reversed | Unique constraint and trigger |
-| A retried request writes once | Unique idempotency key; the retry gets the first result back |
-| A key reused for a different request is refused | Checked inside the write transaction |
-| Amounts are whole minor units | Floats, booleans, strings, zero and amounts beyond 10^15 are refused |
-| Differences from an external statement are listed, never auto-fixed | `reconcile()` reports missing rows, amount mismatches and duplicates, and writes nothing |
-| Edits made after removing the triggers are detected | Each row stores a hash of itself and the previous row; `verify()` recomputes the chain. Rows cut off the end are caught only with an anchor kept outside the database (see Limits) |
-
 ## Use
 
 ```python
@@ -63,6 +33,36 @@ How the three enforcement layers fit together, the write-path concurrency argume
 and — importantly — the threat model with what this does **not** defend against
 (tail truncation without an anchor, renumbering, a full rewrite, trusted time) are in
 [`DESIGN.md`](DESIGN.md).
+
+## What it guarantees
+
+| Rule | Where it is enforced |
+|---|---|
+| Rows cannot be updated, deleted or overwritten with `INSERT OR REPLACE` | Database triggers, so it holds for any code that touches the table |
+| A reversal must mirror its original: same account, opposite amount | Database trigger |
+| An entry can be reversed once, and a reversal cannot be reversed | Unique constraint and trigger |
+| A retried request writes once | Unique idempotency key; the retry gets the first result back |
+| A key reused for a different request is refused | Checked inside the write transaction |
+| Amounts are whole minor units | Floats, booleans, strings, zero and amounts beyond 10^15 are refused |
+| Differences from an external statement are listed, never auto-fixed | `reconcile()` reports missing rows, amount mismatches and duplicates, and writes nothing |
+| Edits made after removing the triggers are detected | Each row stores a hash of itself and the previous row; `verify()` recomputes the chain. Rows cut off the end are caught only with an anchor kept outside the database (see Limits) |
+
+## Why payment records specifically
+
+Money records get read later by people who weren't there: a customer disputing a
+charge, a card network asking for evidence, an accountant closing the month, an
+auditor. Each of them asks the same question, "what happened, and when", and an
+edited row can't answer it. If a balance was wrong and someone fixed it in place,
+the history now says it was never wrong, and the fix is invisible. With reversals,
+the original charge, the mistake, the correction and the reason all stay on
+record, so a dispute is answered from the ledger instead of from someone's memory.
+It also makes a bug in the code that writes money show up as rows you can count,
+not as a balance that quietly drifted.
+
+For the same rule inside a webhook handler (signature check, exactly-once, a ledger
+row in the same Postgres transaction, dead letter), see the
+[payment-path example](https://github.com/joshuavivo/exactly-once-webhooks/tree/main/examples/payment-path)
+in exactly-once-webhooks.
 
 ## Tests
 
