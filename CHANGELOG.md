@@ -20,6 +20,7 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
   `TamperError`. Removing the `prev_hash` comparison from `verify()` used to pass every test.
 
 ### Changed
+- README: the Credits section now says where to reach the author for this kind of work.
 - README badges at the top: live test status for `main` and the license.
 - `DESIGN.md` and README Limits now say the row id is not part of the hash, so a row
   renumbered after the triggers are dropped is not caught by `verify()`. The old
