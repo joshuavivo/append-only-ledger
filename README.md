@@ -31,7 +31,7 @@ ledger.close()             # or use `with Ledger("payments.db") as ledger: ...`
 
 How the three enforcement layers fit together, the write-path concurrency argument,
 and — importantly — the threat model with what this does **not** defend against
-(tail truncation without an anchor, renumbering, a full rewrite, trusted time) are in
+(tail truncation without an anchor, a full rewrite, trusted time) are in
 [`DESIGN.md`](DESIGN.md).
 
 ## What it guarantees
@@ -45,7 +45,7 @@ and — importantly — the threat model with what this does **not** defend agai
 | A key reused for a different request is refused | Checked inside the write transaction |
 | Amounts are whole minor units | Floats, booleans, strings, zero and amounts beyond 10^15 are refused |
 | Differences from an external statement are listed, never auto-fixed | `reconcile()` reports missing rows, amount mismatches and duplicates, and writes nothing |
-| Edits made after removing the triggers are detected | Each row stores a hash of itself and the previous row; `verify()` recomputes the chain. Rows cut off the end are caught only with an anchor kept outside the database (see Limits) |
+| Edits made after removing the triggers are detected | Each row stores a hash of itself and the previous row; `verify()` recomputes the chain. Row numbers must run 1, 2, 3, ... without gaps. Rows cut off the end are caught only with an anchor kept outside the database (see Limits) |
 
 ## Why payment records specifically
 
@@ -70,7 +70,7 @@ in exactly-once-webhooks.
 python3 -W error::ResourceWarning -m unittest discover -s tests
 ```
 
-Thirty-five tests, and that's the command CI runs: `-W error::ResourceWarning` makes a leaked
+Forty-seven tests, and that's the command CI runs: `-W error::ResourceWarning` makes a leaked
 database connection fail the build. Several tests go around the module and write to the
 database directly, to prove the rules live in the database and not only in the Python.
 
@@ -82,9 +82,12 @@ database directly, to prove the rules live in the database and not only in the P
   append-only log, write-once storage, another system), `verify(anchor)` catches a cut tail,
   including one hidden by new rows appended in its place. Rows added after the last anchor are
   not covered until the next one, so anchor often. This repo doesn't store anchors for you.
-- The hash covers each row's contents and the previous row's hash, not its row number. With
-  the triggers dropped, renumbering a row (for example detaching a reversal from the entry it
-  reverses) is not caught by `verify()`.
+- The hash covers each row's contents and the previous row's hash, not its row number.
+  `verify()` checks the row numbers separately: in order they must be exactly 1, 2, 3, ...
+  with no gaps, so with the triggers dropped, renumbering a row (for example detaching a
+  reversal from the entry it reverses) is caught. That check does not catch cutting the
+  newest rows off the end, even with new rows appended after them, which reuse the cut
+  numbers; only an anchor catches that.
 - Someone with full write access to the file can rebuild the whole chain. The chain is tamper
   evidence against partial edits, not a substitute for access control and backups.
 - One currency per ledger. No double-entry accounts; this is a single-sided record of entries.

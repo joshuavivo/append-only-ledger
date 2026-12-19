@@ -218,6 +218,17 @@ class TamperEvidence(unittest.TestCase):
         with self.assertRaises(TamperError):
             l.verify()
 
+    def test_changing_only_prev_hash_is_detected(self):
+        # The row's own hash is left alone, so only the prev_hash comparison in verify() can see this.
+        l = Ledger()
+        self.addCleanup(l.close)
+        l.post("acct_1", 5000, "charge-1")
+        l.post("acct_1", 700, "charge-2")
+        l.db.execute("DROP TRIGGER entries_no_update")
+        l.db.execute("UPDATE entries SET prev_hash = ? WHERE id = 2", ("f" * 64,))
+        with self.assertRaisesRegex(TamperError, "entry 2"):
+            l.verify()
+
     def test_deleted_middle_row_is_detected(self):
         l = Ledger()
         self.addCleanup(l.close)
@@ -227,6 +238,164 @@ class TamperEvidence(unittest.TestCase):
         l.db.execute("DELETE FROM entries WHERE id = 2")
         with self.assertRaises(TamperError):
             l.verify()
+
+
+class IdContinuity(unittest.TestCase):
+    """Row ids are not hashed, so verify() requires them to run 1, 2, 3, ... in order."""
+
+    def tamper(self, *statements):
+        # What someone with write access to the file does: drop the triggers, edit, put them back.
+        for name in ("entries_no_update", "entries_no_delete"):
+            self.l.db.execute(f"DROP TRIGGER {name}")
+        self.l.db.execute("PRAGMA foreign_keys = OFF")
+        for sql in statements:
+            self.l.db.execute(sql)
+        self.l.db.executescript(ledger.SCHEMA)
+
+    def setUp(self):
+        self.l = Ledger()
+        self.addCleanup(self.l.close)
+
+    def test_a_failed_raw_insert_that_burns_the_autoincrement_counter_is_not_tampering(self):
+        # With the triggers intact and nothing tampered with, INSERT OR IGNORE whose CHECK fails
+        # writes no row but still advances SQLite's counter. The next post must take id 2, not 3.
+        l = self.l
+        l.post("acct_1", 100, "charge-1")
+        l.db.execute(
+            "INSERT OR IGNORE INTO entries (account, amount_cents, idempotency_key, created_at, prev_hash, hash)"
+            " VALUES ('acct_1', 0, 'zero', 't', 'p', 'h')"
+        )
+        self.assertEqual(l.db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'entries'").fetchone()[0], 2)
+        self.assertEqual(l.post("acct_1", 200, "charge-2")["id"], 2)
+        self.assertEqual(l.verify(), 2)
+
+    def test_ids_follow_the_highest_row_not_the_counter(self):
+        # A file whose counter is ahead of its rows (an old burned id, or a cut tail) keeps working.
+        l = self.l
+        for i in range(3):
+            l.post("acct_1", 100, f"charge-{i}")
+        self.tamper("DELETE FROM entries WHERE id = 3")
+        self.assertEqual(l.post("acct_1", 5, "charge-x")["id"], 3)
+        self.assertEqual(l.verify(), 3)
+
+    def test_two_connections_get_distinct_consecutive_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "ledger.db")
+            with Ledger(path) as a, Ledger(path, timeout=0.05) as b:
+                a.post("acct_1", 1, "k1")
+                a.db.execute("BEGIN IMMEDIATE")  # the lock the id is read under
+                with self.assertRaises(LedgerBusy):
+                    b.post("acct_1", 2, "k2")
+                a.db.execute("ROLLBACK")
+                b.post("acct_1", 2, "k2")
+                self.assertEqual([e["id"] for e in a.entries()], [1, 2])
+
+    def test_renumbering_every_row_is_detected(self):
+        # Shift every id up by one. No amount, account, memo, key, time or hash changes, and
+        # without the id check verify() passes, and so does reversing the original charge again.
+        first = self.l.post("acct_1", 5000, "charge-1")
+        self.l.post("acct_2", 700, "charge-2")
+        self.l.reverse(first["id"], "refund-1")
+        anchor = self.l.anchor()
+        self.tamper("UPDATE entries SET id = 4 WHERE id = 3", "UPDATE entries SET id = 3 WHERE id = 2", "UPDATE entries SET id = 2 WHERE id = 1")
+        self.assertEqual([(e["id"], e["reverses"]) for e in self.l.entries()], [(2, None), (3, None), (4, 1)])
+        with self.assertRaisesRegex(TamperError, "entry 2 is row 1"):
+            self.l.verify()
+        with self.assertRaisesRegex(TamperError, "entry 2 is row 1"):
+            self.l.verify(anchor)
+
+    def test_the_second_reversal_that_renumbering_allows_is_still_reported(self):
+        first = self.l.post("acct_1", 5000, "charge-1")
+        self.l.reverse(first["id"], "refund-1")
+        self.tamper("UPDATE entries SET id = 3 WHERE id = 2", "UPDATE entries SET id = 2 WHERE id = 1")
+        self.l.reverse(2, "refund-2")  # the API accepts it: the charge is now id 2, and nothing points at it
+        self.assertEqual(self.l.balance("acct_1"), -5000)
+        with self.assertRaises(TamperError):
+            self.l.verify()
+
+    def test_swapping_two_rows_ids_is_detected(self):
+        # The chain already notices this (the rows come back in the wrong order), so this
+        # pins that both checks still agree; it does not depend on the id check alone.
+        self.l.post("acct_1", 100, "charge-1")
+        self.l.post("acct_1", 200, "charge-2")
+        self.l.post("acct_1", 300, "charge-3")
+        self.tamper("UPDATE entries SET id = 99 WHERE id = 1", "UPDATE entries SET id = 1 WHERE id = 2", "UPDATE entries SET id = 2 WHERE id = 99")
+        with self.assertRaises(TamperError):
+            self.l.verify()
+
+    def test_renumbering_the_last_row_to_a_higher_id_is_detected(self):
+        self.l.post("acct_1", 100, "charge-1")
+        self.l.post("acct_1", 200, "charge-2")
+        self.tamper("UPDATE entries SET id = 10 WHERE id = 2")
+        with self.assertRaisesRegex(TamperError, "entry 10 is row 2"):
+            self.l.verify()
+
+    def test_a_deleted_middle_row_with_the_ids_closed_up_is_still_caught_by_the_chain(self):
+        # Closing the gap satisfies the id check, so this one is the hash chain's to catch.
+        for i in range(3):
+            self.l.post("acct_1", 100, f"charge-{i}")
+        self.tamper("DELETE FROM entries WHERE id = 2", "UPDATE entries SET id = 2 WHERE id = 3")
+        with self.assertRaisesRegex(TamperError, "entry 2 does not match its hash"):
+            self.l.verify()
+
+    def test_an_honest_ledger_with_refused_and_repeated_requests_has_no_gaps(self):
+        l = self.l
+        first = l.post("acct_1", 5000, "charge-0")
+        refused = 0
+        for i in range(1, 60):
+            e = l.post("acct_1", 100 + i, f"charge-{i}")
+            l.post("acct_1", 100 + i, f"charge-{i}")  # an exact retry: returns the first row
+            for call in (
+                lambda: l.post("acct_1", 0, f"zero-{i}"),
+                lambda: l.post("acct_1", 1.5, f"float-{i}"),
+                lambda: l.post(" ", 5, f"blank-{i}"),
+                lambda: l.post("acct_1", 5, f"charge-{i}"),  # the key again, for a different request
+                lambda: l.reverse(10**6, f"missing-{i}"),
+                lambda: l.reverse(e["id"] + 10**6, f"missing-again-{i}", "x"),
+            ):
+                with self.assertRaises(LedgerError):
+                    call()
+                refused += 1
+            if i % 10 == 0:
+                l.reverse(e["id"], f"refund-{i}")
+                with self.assertRaises(LedgerError):  # a second reversal is refused by the database
+                    l.reverse(e["id"], f"refund-again-{i}")
+                refused += 1
+        l.reverse(first["id"], "refund-0")
+        with mock.patch("ledger._hash", side_effect=KeyboardInterrupt):  # a write interrupted before the insert
+            with self.assertRaises(KeyboardInterrupt):
+                l.post("acct_1", 1, "interrupted")
+        self.assertGreater(refused, 300)
+        rows = l.entries()
+        self.assertEqual([e["id"] for e in rows], list(range(1, len(rows) + 1)))
+        self.assertEqual(len(rows), 1 + 59 + 5 + 1)
+        self.assertEqual(l.verify(), len(rows))
+        self.assertEqual(l.verify(l.anchor()), len(rows))
+
+    def test_a_write_that_fails_at_commit_leaves_no_gap(self):
+        # The row was inserted, then COMMIT timed out and rolled back. The row is gone, so the
+        # retry reads the same highest id and gets the same id.
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "ledger.db")
+            with Ledger(path, timeout=0.05) as writer, Ledger(path) as reader:
+                writer.post("acct_1", 100, "charge-1")
+                reader.db.execute("BEGIN")
+                reader.db.execute("SELECT * FROM entries").fetchall()  # holds a shared lock
+                with self.assertRaises(LedgerBusy):
+                    writer.post("acct_1", 200, "charge-2")
+                reader.db.execute("ROLLBACK")
+                writer.post("acct_1", 200, "charge-2")
+                self.assertEqual([e["id"] for e in writer.entries()], [1, 2])
+                self.assertEqual(writer.verify(), 2)
+
+
+class HashEncoding(unittest.TestCase):
+    def test_fields_that_would_join_to_the_same_string_hash_differently(self):
+        # "acct1" + "2" and "acct" + "12" are the same text if the fields are simply joined.
+        # The length prefix is what keeps them apart, and nothing else in the suite notices it.
+        a = ledger._hash(ledger.GENESIS, "acct1", 2, None, "k", "m", "t")
+        b = ledger._hash(ledger.GENESIS, "acct", 12, None, "k", "m", "t")
+        self.assertNotEqual(a, b)
 
 
 class Anchor(unittest.TestCase):

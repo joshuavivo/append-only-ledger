@@ -12,6 +12,13 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
   outside the database, and rows added after it are covered only by the next anchor.
   7 tests; the existing 28 are unchanged.
 
+### Tests
+- The length prefix in the hash is now pinned by a test. Two rows whose fields join to the
+  same text without it (account `acct1` with amount 2, and `acct` with amount 12) must hash
+  differently. Replacing the prefix with a plain join used to pass all 35 tests.
+- A change to only a row's `prev_hash` (its own hash left alone) is now tested to raise
+  `TamperError`. Removing the `prev_hash` comparison from `verify()` used to pass every test.
+
 ### Changed
 - README badges at the top: live test status for `main` and the license.
 - `DESIGN.md` and README Limits now say the row id is not part of the hash, so a row
@@ -22,6 +29,18 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
   longer claims it.
 
 ### Fixed
+- **`verify()` now catches renumbered rows.** The row id is not part of the hash, so with the
+  triggers dropped, ids could be changed and `verify()` still passed; the API's one-reversal-per-entry
+  check could then be fooled into reversing the same charge twice. `verify()` now requires the ids,
+  in order, to be exactly 1, 2, 3, ... and raises `TamperError` at the first row that is not. The
+  hash format and the schema are unchanged, so existing ledgers keep verifying. To make that safe,
+  `post()` and `reverse()` now give each new row the current highest id plus one, read under the
+  write lock, instead of leaving it to AUTOINCREMENT; a failed raw `INSERT OR IGNORE` advances
+  SQLite's counter without writing a row, and would otherwise have looked like tampering. A ledger
+  whose rows already skip an id (written by an older version after such a failed insert) still
+  raises `TamperError`, and cannot be repaired because rows cannot be edited. This replaces the
+  "not caught" limit noted under Changed above. 10 tests added. Not caught: cutting the newest
+  rows off, even with new rows appended after them; that needs an anchor.
 - **`INSERT OR REPLACE` could overwrite a row.** SQLite resolves a REPLACE conflict by
   deleting the old row without firing `DELETE` triggers, so raw SQL could rewrite any
   row (and, with a recomputed hash, the newest row would still pass `verify()`). A new

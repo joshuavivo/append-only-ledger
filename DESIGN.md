@@ -8,8 +8,8 @@ records, read the threat model before relying on any of it.
 
 > Money rows are never edited or deleted; a mistake is corrected only by a reversal
 > that mirrors the original; a retried request is written once; and an edit to a
-> stored row's contents is detectable afterwards (its row number is not part of the
-> hash; see "What this does NOT defend against").
+> stored row's contents, or in the order of the row numbers, is detectable afterwards
+> (see "What this does NOT defend against" for what that leaves out).
 
 Three independent layers enforce that, so a bug (or a hand) in one does not quietly
 defeat the whole thing.
@@ -54,6 +54,26 @@ would hash identically. `verify()` recomputes the whole chain and raises
 `TamperError` on the first row whose stored hash disagrees. It catches an edited
 row and a row removed from the middle (every later row's `prev_hash` breaks).
 
+The row id is **not** part of the hash, so `verify()` checks it separately: walking the
+rows in id order, the id must equal the row's position (1, 2, 3, ...), or it raises
+`TamperError`. That catches renumbering (with the triggers dropped, changing ids so a
+reversal no longer points at the entry it reversed). It is safe to require because
+`_append` gives each new row the current highest id plus one, read after
+`BEGIN IMMEDIATE` has taken the write lock, so no other writer can pick the same id and
+no write through the API leaves a gap: a rejected post, a rejected or repeated reversal,
+an exact retry, and a write that fails or is interrupted before commit all leave the ids
+contiguous. The tests exercise each of those, and a failed raw `INSERT OR IGNORE`, which
+advances AUTOINCREMENT's counter without writing a row. The schema and hash format are
+unchanged.
+
+A row written by other code with raw SQL must follow the same rule (the highest id plus
+one). Any other id makes `verify()` raise, because it cannot tell that row from a renumbered one.
+
+A file written by an older version can already skip an id (that same failed insert, then a
+write by the old code, which uses the counter). `verify()` raises on it, and it cannot be
+repaired in place, because rows cannot be edited. Rows appended by this version after a
+counter burn, with no old-version write in between, are fine.
+
 ```mermaid
 flowchart LR
   G["genesis<br/>0000…"] --> E1["entry 1<br/>+5000<br/>hash₁ = H(genesis, fields₁)"]
@@ -96,17 +116,21 @@ SQLite's locking is known to be unreliable.
 | Raw SQL updating, deleting or `INSERT OR REPLACE`-ing a row, or posting an unbalanced reversal | Layer 1 triggers | Holds until someone `DROP`s the triggers |
 | Double-processing a retried webhook | Layer 2 idempotency key | — |
 | A row's contents edited after the triggers are dropped | Layer 3 `verify()` | Detects, does not prevent |
-| A row renumbered after the triggers are dropped | — | Not detected: the row id isn't hashed |
+| A row renumbered after the triggers are dropped | Layer 3 `verify()` id check | Ids must run 1, 2, 3, ... in order; the id is not hashed |
 | A middle row deleted after triggers dropped | Layer 3 (chain breaks) | Detected |
 | The newest rows cut off the end after triggers dropped | `verify(anchor)` with an anchor kept off the database | Detected for entries up to the last anchor; rows after it are not covered |
 
 ### What this does NOT defend against (read this)
 
-- **Renumbering.** The hash covers each row's contents and the previous hash, not its
-  `id`. With the triggers dropped, changing a row's `id` (for example so a reversal no
-  longer points at the entry it reversed, which can then be reversed again) still
-  verifies. Putting `id` into the hash would close it, at the cost of re-hashing
-  existing ledgers.
+- **What the id check does not cover.** The hash covers each row's contents and the
+  previous hash, not its `id`; `verify()` instead requires the ids to run 1, 2, 3, ...
+  in order. That catches renumbering, but it is a check on position, not a seal:
+  - Cutting the newest rows off passes, as before, and so does cutting them off and
+    appending new rows through the API, because the new rows reuse the cut ids; only an
+    anchor catches either.
+  - A full rewrite by someone with the hashing code (below) can produce contiguous ids
+    too. Putting `id` into the hash would make renumbering part of the chain, at the cost
+    of re-hashing existing ledgers.
 
 - **Tail truncation without an anchor.** Cutting the newest rows off the end leaves a
   chain that still verifies: `verify()` alone has no independent record of how long the
