@@ -29,6 +29,18 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
   longer claims it.
 
 ### Fixed
+- **`verify()` now catches renumbered rows.** The row id is not part of the hash, so with the
+  triggers dropped, ids could be changed and `verify()` still passed; the API's one-reversal-per-entry
+  check could then be fooled into reversing the same charge twice. `verify()` now requires the ids,
+  in order, to be exactly 1, 2, 3, ... and raises `TamperError` at the first row that is not. The
+  hash format and the schema are unchanged, so existing ledgers keep verifying. To make that safe,
+  `post()` and `reverse()` now give each new row the current highest id plus one, read under the
+  write lock, instead of leaving it to AUTOINCREMENT; a failed raw `INSERT OR IGNORE` advances
+  SQLite's counter without writing a row, and would otherwise have looked like tampering. A ledger
+  whose rows already skip an id (written by an older version after such a failed insert) still
+  raises `TamperError`, and cannot be repaired because rows cannot be edited. This replaces the
+  "not caught" limit noted under Changed above. 10 tests added. Not caught: cutting the newest
+  rows off, even with new rows appended after them; that needs an anchor.
 - **`INSERT OR REPLACE` could overwrite a row.** SQLite resolves a REPLACE conflict by
   deleting the old row without firing `DELETE` triggers, so raw SQL could rewrite any
   row (and, with a recomputed hash, the newest row would still pass `verify()`). A new

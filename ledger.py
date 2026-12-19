@@ -3,8 +3,8 @@
 Rows are never edited or deleted. A mistake is corrected by a reversal row that
 points at the original. The database enforces this with triggers, so the rule
 holds even for code that bypasses this module. Every row also carries a hash of
-itself and the row before it, so edits made by someone who removed the triggers
-are still detected by verify().
+itself and the row before it, and verify() also checks that the ids run 1, 2, 3, ... with no
+gaps, so edits and renumbering made by someone who removed the triggers are still detected.
 
 Amounts are integers in minor units (cents). One currency per ledger.
 """
@@ -155,12 +155,23 @@ class Ledger:
         (from anchor(), kept somewhere the database owner can't write) to catch that: the nth
         entry (by position, not id) must still be there with the same hash. Rows added after it
         are fine.
+
+        Row ids are not part of the hash, so verify() checks them separately: the rows, in id
+        order, must carry exactly the ids 1, 2, 3, ... The write methods of this class give each
+        new row the current highest id plus one, so they never leave a gap; a gap or a changed
+        id means a row was renumbered, removed or inserted by other means. It does not catch
+        cut-off newest rows, even with new rows appended after (only an anchor does).
         """
         if anchor is not None:
             _check_anchor(anchor)
         prev, count = GENESIS, 0
         anchored = anchor is not None and anchor["entries"] == 0
         for r in self.db.execute("SELECT * FROM entries ORDER BY id"):
+            if r["id"] != count + 1:
+                raise TamperError(
+                    f"entry {r['id']} is row {count + 1} of the chain: ids must run 1, 2, 3, ... without gaps, "
+                    "so a row was renumbered, removed or inserted by something other than this class"
+                )
             expected = _hash(prev, r["account"], r["amount_cents"], r["reverses"], r["idempotency_key"], r["memo"], r["created_at"])
             if r["prev_hash"] != prev or r["hash"] != expected:
                 raise TamperError(f"entry {r['id']} does not match its hash")
@@ -250,12 +261,16 @@ class Ledger:
                 raise LedgerError(f"idempotency key {key!r} was already used for a different request")
             tip = self.db.execute("SELECT hash FROM entries ORDER BY id DESC LIMIT 1").fetchone()
             prev = tip["hash"] if tip else GENESIS
+            # The id is chosen here, not by AUTOINCREMENT, so ids stay 1, 2, 3, ... even if a failed
+            # raw INSERT OR IGNORE advanced SQLite's counter. BEGIN IMMEDIATE has already taken the
+            # write lock, so no other writer can read MAX(id) until this transaction ends.
+            new_id = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM entries").fetchone()[0] + 1
             now = datetime.now(timezone.utc).isoformat()
             h = _hash(prev, account, amount_cents, reverses, key, memo, now)
             cur = self.db.execute(
-                "INSERT INTO entries (account, amount_cents, reverses, idempotency_key, memo, created_at, prev_hash, hash)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (account, amount_cents, reverses, key, memo, now, prev, h),
+                "INSERT INTO entries (id, account, amount_cents, reverses, idempotency_key, memo, created_at, prev_hash, hash)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id, account, amount_cents, reverses, key, memo, now, prev, h),
             )
             row = self.db.execute("SELECT * FROM entries WHERE id = ?", (cur.lastrowid,)).fetchone()
             self.db.execute("COMMIT")
