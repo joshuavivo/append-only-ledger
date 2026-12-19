@@ -229,6 +229,15 @@ class TamperEvidence(unittest.TestCase):
             l.verify()
 
 
+class HashEncoding(unittest.TestCase):
+    def test_fields_that_would_join_to_the_same_string_hash_differently(self):
+        # "acct1" + "2" and "acct" + "12" are the same text if the fields are simply joined.
+        # The length prefix is what keeps them apart, and nothing else in the suite notices it.
+        a = ledger._hash(ledger.GENESIS, "acct1", 2, None, "k", "m", "t")
+        b = ledger._hash(ledger.GENESIS, "acct", 12, None, "k", "m", "t")
+        self.assertNotEqual(a, b)
+
+
 class Anchor(unittest.TestCase):
     """The newest rows cut off the end, caught by an anchor kept outside the database."""
 

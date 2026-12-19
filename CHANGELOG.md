@@ -12,6 +12,11 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
   outside the database, and rows added after it are covered only by the next anchor.
   7 tests; the existing 28 are unchanged.
 
+### Tests
+- The length prefix in the hash is now pinned by a test. Two rows whose fields join to the
+  same text without it (account `acct1` with amount 2, and `acct` with amount 12) must hash
+  differently. Replacing the prefix with a plain join used to pass all 35 tests.
+
 ### Changed
 - README badges at the top: live test status for `main` and the license.
 - `DESIGN.md` and README Limits now say the row id is not part of the hash, so a row
