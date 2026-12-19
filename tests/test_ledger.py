@@ -218,6 +218,17 @@ class TamperEvidence(unittest.TestCase):
         with self.assertRaises(TamperError):
             l.verify()
 
+    def test_changing_only_prev_hash_is_detected(self):
+        # The row's own hash is left alone, so only the prev_hash comparison in verify() can see this.
+        l = Ledger()
+        self.addCleanup(l.close)
+        l.post("acct_1", 5000, "charge-1")
+        l.post("acct_1", 700, "charge-2")
+        l.db.execute("DROP TRIGGER entries_no_update")
+        l.db.execute("UPDATE entries SET prev_hash = ? WHERE id = 2", ("f" * 64,))
+        with self.assertRaisesRegex(TamperError, "entry 2"):
+            l.verify()
+
     def test_deleted_middle_row_is_detected(self):
         l = Ledger()
         self.addCleanup(l.close)

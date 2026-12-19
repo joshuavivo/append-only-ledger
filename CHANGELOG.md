@@ -16,6 +16,8 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
 - The length prefix in the hash is now pinned by a test. Two rows whose fields join to the
   same text without it (account `acct1` with amount 2, and `acct` with amount 12) must hash
   differently. Replacing the prefix with a plain join used to pass all 35 tests.
+- A change to only a row's `prev_hash` (its own hash left alone) is now tested to raise
+  `TamperError`. Removing the `prev_hash` comparison from `verify()` used to pass every test.
 
 ### Changed
 - README badges at the top: live test status for `main` and the license.
