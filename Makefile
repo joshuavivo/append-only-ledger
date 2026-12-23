@@ -1,5 +1,9 @@
 # Standard-library Python; no install step. Leaks fail the build.
-.PHONY: test
+PYTHON ?= python3
+.PHONY: demo test
+
+demo:    ## charge, try to edit it, reverse it
+	$(PYTHON) demo.py
 
 test:   ## run the suite (raw-SQL tests prove the rules live in the database)
-	python3 -W error::ResourceWarning -m unittest discover -s tests -v
+	$(PYTHON) -W error::ResourceWarning -m unittest discover -s tests -v

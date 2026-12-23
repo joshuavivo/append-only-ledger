@@ -5,6 +5,8 @@ Notable changes. Format follows [Keep a Changelog](https://keepachangelog.com/en
 ## [Unreleased]
 
 ### Added
+- `make demo` (`demo.py`), with a test that pins its output. `make` takes `PYTHON=`.
+- The README opens with a recording of the demo; the detail is folded below it.
 - **Anchors catch a cut tail.** `anchor()` returns the end of the chain as
   `{"entries": n, "hash": ...}`, and `verify(anchor)` raises `TamperError` if entry *n* is
   gone or has a different hash, so the newest rows being cut off the end (README Limit 1),

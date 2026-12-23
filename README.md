@@ -3,6 +3,40 @@
 [![tests](https://github.com/joshuavivo/append-only-ledger/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/joshuavivo/append-only-ledger/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE)
 
+**When a customer disputes a charge, you have to show what happened.**
+
+In this payments ledger, rows are never edited or deleted. A mistake is fixed by adding a second row that cancels the first.
+
+![A $50 charge is recorded. Editing or deleting it with SQL is refused. A reversal row brings the balance to zero, and both rows stay.](docs/demo.gif)
+
+*Real output of `make demo`, slowed down, with captions added.*
+
+## Try it
+
+```sh
+git clone https://github.com/joshuavivo/append-only-ledger.git
+cd append-only-ledger
+make demo
+```
+
+Python 3.11 or newer, one file. Nothing else to install. The `python3` that comes with a Mac is older; with a newer one installed, use for example `make demo PYTHON=python3.14`.
+
+## What it does
+
+- **Refuses edits and deletes in the database itself**, so raw SQL is refused too.
+- **Charges once** when the same request arrives twice.
+- **Reverses a charge once**, for the full amount.
+- **Shows tampering:** each row is chained to the one before it, and `verify()` checks the chain.
+
+Someone who controls the database file can still get around it in ways the design notes list. See [Limits](#limits).
+
+## More detail
+
+Click a line to open it.
+
+<details>
+<summary><a name="background"></a><b>Background</b></summary>
+
 **When a customer disputes a charge, you have to show what happened.** An edited payment row
 can't: the history now says it was never wrong, the dispute gets argued from memory, and the
 accountant can't tell a bug from a correction.
@@ -13,28 +47,10 @@ and what was done about it.
 
 I built this to show how I think money records should be kept, in one small file of Python and SQLite.
 
-## Use
+</details>
 
-```python
-from ledger import Ledger
-
-ledger = Ledger("payments.db")
-charge = ledger.post("acct_1", 5000, idempotency_key="charge-1", memo="order 1")
-ledger.reverse(charge["id"], idempotency_key="reverse-1", reason="charged twice")
-ledger.balance("acct_1")   # 0, with both rows still on record
-ledger.verify()            # 2 rows checked
-anchor = ledger.anchor()   # {"entries": 2, "hash": ...}: store it outside this database
-ledger.verify(anchor)      # also fails if entries up to the anchor were cut off the end
-ledger.reconcile([("charge-1", 5000)])   # lists reverse-1 as missing from the statement
-ledger.close()             # or use `with Ledger("payments.db") as ledger: ...`
-```
-
-How the three enforcement layers fit together, the write-path concurrency argument,
-and — importantly — the threat model with what this does **not** defend against
-(tail truncation without an anchor, a full rewrite, trusted time) are in
-[`DESIGN.md`](DESIGN.md).
-
-## What it guarantees
+<details>
+<summary><a name="what-it-guarantees"></a><b>What it guarantees</b></summary>
 
 | Rule | Where it is enforced |
 |---|---|
@@ -47,7 +63,10 @@ and — importantly — the threat model with what this does **not** defend agai
 | Differences from an external statement are listed, never auto-fixed | `reconcile()` reports missing rows, amount mismatches and duplicates, and writes nothing |
 | Edits made after removing the triggers are detected | Each row stores a hash of itself and the previous row; `verify()` recomputes the chain. Row numbers must run 1, 2, 3, ... without gaps. Rows cut off the end are caught only with an anchor kept outside the database (see Limits) |
 
-## Why payment records specifically
+</details>
+
+<details>
+<summary><a name="why-payment-records-specifically"></a><b>Why payment records specifically</b></summary>
 
 Money records get read later by people who weren't there: a customer disputing a
 charge, a card network asking for evidence, an accountant closing the month, an
@@ -64,17 +83,23 @@ row in the same Postgres transaction, dead letter), see the
 [payment-path example](https://github.com/joshuavivo/exactly-once-webhooks/tree/main/examples/payment-path)
 in exactly-once-webhooks.
 
-## Tests
+</details>
+
+<details>
+<summary><a name="tests"></a><b>Tests</b></summary>
 
 ```bash
 python3 -W error::ResourceWarning -m unittest discover -s tests
 ```
 
-Forty-seven tests, and that's the command CI runs: `-W error::ResourceWarning` makes a leaked
+Forty-eight tests, and that's the command CI runs: `-W error::ResourceWarning` makes a leaked
 database connection fail the build. Several tests go around the module and write to the
 database directly, to prove the rules live in the database and not only in the Python.
 
-## Limits
+</details>
+
+<details>
+<summary><a name="limits"></a><b>Limits</b></summary>
 
 - The hash chain detects an edited row or a row removed from the middle. On its own it does
   not detect the newest rows being cut off the end. `anchor()` exports the end of the chain
@@ -95,6 +120,29 @@ database directly, to prove the rules live in the database and not only in the P
   constraints.
 
 Standard library only, Python 3.11 or later.
+
+</details>
+
+## Use
+
+```python
+from ledger import Ledger
+
+ledger = Ledger("payments.db")
+charge = ledger.post("acct_1", 5000, idempotency_key="charge-1", memo="order 1")
+ledger.reverse(charge["id"], idempotency_key="reverse-1", reason="order cancelled")
+ledger.balance("acct_1")   # 0, with both rows still on record
+ledger.verify()            # 2 rows checked
+anchor = ledger.anchor()   # {"entries": 2, "hash": ...}: store it outside this database
+ledger.verify(anchor)      # also fails if entries up to the anchor were cut off the end
+ledger.reconcile([("charge-1", 5000)])   # lists reverse-1 as missing from the statement
+ledger.close()             # or use `with Ledger("payments.db") as ledger: ...`
+```
+
+How the three enforcement layers fit together, the write-path concurrency argument,
+and — importantly — the threat model with what this does **not** defend against
+(tail truncation without an anchor, a full rewrite, trusted time) are in
+[`DESIGN.md`](DESIGN.md).
 
 ## Credits
 
