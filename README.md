@@ -3,13 +3,18 @@
 [![tests](https://github.com/joshuavivo/append-only-ledger/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/joshuavivo/append-only-ledger/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE)
 
-**When a customer disputes a charge, you have to show what happened.**
+**When a customer disputes a charge, you have to show what happened.** In this payments ledger a mistake is fixed by adding a row, never by editing one.
 
-In this payments ledger, rows are never edited or deleted. A mistake is fixed by adding a second row that cancels the first.
+![Someone tries to erase a payment. Editing or deleting it with SQL is refused. A second row cancels it, and both rows stay.](docs/demo.gif)
 
-![A $50 charge is recorded. Editing or deleting it with SQL is refused. A reversal row brings the balance to zero, and both rows stay.](docs/demo.gif)
+*Real output of `make demo`, trimmed and slowed down. Drawings and captions added.*
 
-*Real output of `make demo`, slowed down, with captions added.*
+- **Refuses edits and deletes in the database itself**, so raw SQL is refused too.
+- **Charges once** when the same request arrives twice.
+- **Reverses a charge once**, for the full amount.
+- **Shows most tampering:** each row is chained to the one before it.
+
+Someone who controls the database file can still get around it. See [Limits](#limits).
 
 ## Try it
 
@@ -19,20 +24,25 @@ cd append-only-ledger
 make demo
 ```
 
-Python 3.11 or newer, one file. Nothing else to install. The `python3` that comes with a Mac is older; with a newer one installed, use for example `make demo PYTHON=python3.14`.
-
-## What it does
-
-- **Refuses edits and deletes in the database itself**, so raw SQL is refused too.
-- **Charges once** when the same request arrives twice.
-- **Reverses a charge once**, for the full amount.
-- **Shows tampering:** each row is chained to the one before it, and `verify()` checks the chain.
-
-Someone who controls the database file can still get around it in ways the design notes list. See [Limits](#limits).
+Needs Python 3.11+. One file, nothing else to install.
 
 ## More detail
 
 Click a line to open it.
+
+<details>
+<summary><a name="on-a-mac"></a><b>On a Mac</b></summary>
+
+The `python3` that comes with a Mac is older than 3.11. With a newer one installed, name it: `make demo PYTHON=python3.14`.
+
+</details>
+
+<details>
+<summary><a name="checking-the-chain"></a><b>Checking the chain</b></summary>
+
+`verify()` checks that every row still matches the one before it. The [design notes](DESIGN.md) list the ways around it.
+
+</details>
 
 <details>
 <summary><a name="background"></a><b>Background</b></summary>
